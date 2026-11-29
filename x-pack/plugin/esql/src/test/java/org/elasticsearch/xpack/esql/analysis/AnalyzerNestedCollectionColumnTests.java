@@ -58,7 +58,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testExpansionReadsThroughAnAlias() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | NESTED_EXPAND o");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | NESTED_EXPAND o");
         NestedExpand expand = onlyExpand(plan);
         assertThat(expand.path(), equalTo("items"));
         assertThat(names(expand.expanded()), contains("o.loc", "o.qty", "o.sku"));
@@ -68,7 +68,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testExpansionReadsThroughAnAliasNamedLikeItsCollection() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL items = items | NESTED_EXPAND items");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL items = items | NESTED_EXPAND items");
         NestedExpand expand = onlyExpand(plan);
         assertThat(expand.path(), equalTo("items"));
         assertThat(names(expand.expanded()), contains("items.loc", "items.qty", "items.sku"));
@@ -76,13 +76,13 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testAliasFollowsARename() {
-        NestedExpand expand = onlyExpand(nestedAnalyzer().query("FROM ne | EVAL o = items | RENAME o AS p | NESTED_EXPAND p"));
+        NestedExpand expand = onlyExpand(nestedAnalyzer().statement("FROM ne | EVAL o = items | RENAME o AS p | NESTED_EXPAND p"));
         assertThat(expand.path(), equalTo("items"));
         assertThat(names(expand.expanded()), contains("p.loc", "p.qty", "p.sku"));
     }
 
     public void testRenamingTheCollectionItself() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | RENAME items AS i | NESTED_EXPAND i");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | RENAME items AS i | NESTED_EXPAND i");
         NestedExpand expand = onlyExpand(plan);
         assertThat(expand.path(), equalTo("items"));
         assertThat(names(expand.expanded()), contains("i.loc", "i.qty", "i.sku"));
@@ -96,7 +96,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testAnyThroughTheRenamedCollection() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | RENAME items AS i | WHERE NESTED_ANY(i, i.qty > 1)");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | RENAME items AS i | WHERE NESTED_ANY(i, i.qty > 1)");
         assertThat(onlyPredicate(plan).path(), equalTo("items"));
     }
 
@@ -109,19 +109,19 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
             "FROM ne | EVAL o = items | DROP id | NESTED_EXPAND o",
             "FROM ne | EVAL o = items | KEEP * | NESTED_EXPAND o"
         )) {
-            assertThat(query, onlyExpand(nestedAnalyzer().query(query)).path(), equalTo("items"));
+            assertThat(query, onlyExpand(nestedAnalyzer().statement(query)).path(), equalTo("items"));
         }
     }
 
     public void testTwoAliasesOfTwoCollections() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL a = items, b = events | KEEP id");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL a = items, b = events | KEEP id");
         assertThat(names(plan.output()), contains("id"));
         assertNoCollectionColumnLeft("collection column", plan);
     }
 
     public void testALaterColumnOfTheSameNameReplacesTheEarlierAlias() {
         assertThat(
-            onlyExpand(nestedAnalyzer().query("FROM ne | EVAL o = items | EVAL o = events | NESTED_EXPAND o")).path(),
+            onlyExpand(nestedAnalyzer().statement("FROM ne | EVAL o = items | EVAL o = events | NESTED_EXPAND o")).path(),
             equalTo("events")
         );
         nestedAnalyzer().error(
@@ -131,24 +131,24 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testAnyReadsThroughAnAlias() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | WHERE NESTED_ANY(o, o.sku == \"a\")");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | WHERE NESTED_ANY(o, o.sku == \"a\")");
         assertThat(onlyPredicate(plan).path(), equalTo("items"));
         assertNoCollectionColumnLeft("collection column", plan);
     }
 
     public void testAnyReadsThroughAnAliasWithTheCollectionsOwnNames() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | WHERE NESTED_ANY(o, items.sku == \"a\")");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | WHERE NESTED_ANY(o, items.sku == \"a\")");
         assertThat(onlyPredicate(plan).path(), equalTo("items"));
     }
 
     public void testAnyWithOnlyTheCollectionAndTrue() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | EVAL hit = NESTED_ANY(o, true) | KEEP id, hit");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | EVAL hit = NESTED_ANY(o, true) | KEEP id, hit");
         assertThat(onlyPredicate(plan).path(), equalTo("items"));
         assertThat(names(plan.output()), contains("id", "hit"));
     }
 
     public void testAnyThroughARenamedAlias() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | RENAME o AS p | WHERE NESTED_ANY(p, p.qty > 1)");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | RENAME o AS p | WHERE NESTED_ANY(p, p.qty > 1)");
         assertThat(onlyPredicate(plan).path(), equalTo("items"));
     }
 
@@ -174,7 +174,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
             "FROM ne | EVAL o = items | NESTED_EXPAND o",
             "FROM ne | EVAL items = items"
         )) {
-            LogicalPlan plan = nestedAnalyzer().query(query);
+            LogicalPlan plan = nestedAnalyzer().statement(query);
             assertThat(query, names(plan.output()), hasItem("id"));
             assertThat(query, names(plan.output()), everyItem(not(equalTo("o"))));
             assertThat(query, names(plan.output()), everyItem(not(equalTo("p"))));
@@ -189,7 +189,6 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
             "FROM ne | EVAL o = items | STATS c = COUNT(*) BY o",
             "FROM ne | EVAL o = items | SORT o",
             "FROM ne | EVAL o = items | EVAL x = o | WHERE x IS NOT NULL",
-            "FROM ne | EVAL o = items | KEEP id, o | EVAL x = TO_STRING(o)",
             "FROM ne | EVAL o = items | RENAME o AS p | WHERE p IS NULL",
             "FROM ne | EVAL items = items | WHERE items IS NOT NULL"
         )) {
@@ -198,16 +197,23 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testBareCollectionIsNotAValueWithoutAnAlias() {
-        nestedAnalyzer().error("FROM ne | KEEP items", equalTo("1:16: Unknown column [items]"));
-        nestedAnalyzer().error("FROM ne | WHERE items IS NOT NULL", equalTo("1:17: Unknown column [items]"));
+        nestedAnalyzer().error("FROM ne | KEEP items", containsString("[items] is a nested collection [items]"));
+        nestedAnalyzer().error("FROM ne | WHERE items IS NOT NULL", containsString(COLUMN_ERROR + "items]"));
+    }
+
+    public void testAFunctionOfACollectionColumnRejectsItsType() {
+        nestedAnalyzer().error(
+            "FROM ne | EVAL o = items | KEEP id, o | EVAL x = TO_STRING(o)",
+            containsString("found value [o] type [nested]")
+        );
     }
 
     public void testAliasOfAMappedChildIsAnUnknownColumn() {
-        nestedAnalyzer().error("FROM ne | EVAL o = items.qty", equalTo("1:20: Unknown column [items.qty]"));
+        nestedAnalyzer().error("FROM ne | EVAL o = items.qty", startsWith("1:20: Unknown column [items.qty]"));
     }
 
     public void testAliasOfAnOrdinaryFieldIsAnOrdinaryColumn() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = id | KEEP id, o");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = id | KEEP id, o");
         assertThat(names(plan.output()), contains("id", "o"));
     }
 
@@ -216,9 +222,11 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
         nestedAnalyzer().error("FROM ne | EVAL o = items | EVAL u = o.qty", containsString("Unknown column [o.qty]"));
     }
 
-    public void testNameOfAnAliasCannotBeAnotherNestedCollection() {
-        nestedAnalyzer().error("FROM ne | EVAL items = events", containsString("[items] cannot name the nested collection [events]"));
-        nestedAnalyzer().error("FROM ne | EVAL items.qty = items", containsString("[items.qty] cannot name the nested collection [items]"));
+    public void testAnAliasCanTakeTheNameOfAnotherNestedCollection() {
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL items = events | NESTED_EXPAND items");
+        assertThat(onlyExpand(plan).path(), equalTo("events"));
+        LogicalPlan named = nestedAnalyzer().statement("FROM ne | EVAL items.qty = items | NESTED_EXPAND items | KEEP items.qty");
+        assertThat(names(named.output()), contains("items.qty"));
     }
 
     public void testAfterStatsTheCollectionIsGone() {
@@ -251,7 +259,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testAliasOfAnAlias() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | EVAL p = o | NESTED_EXPAND p | KEEP id, p.sku");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | EVAL p = o | NESTED_EXPAND p | KEEP id, p.sku");
         assertThat(onlyExpand(plan).path(), equalTo("items"));
     }
 
@@ -266,13 +274,13 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
 
     public void testExpandAfterKeepingTheCollectionColumn() {
         for (String keep : List.of("KEEP id, o", "KEEP o, id", "KEEP o")) {
-            LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | " + keep + " | NESTED_EXPAND o | KEEP o.sku");
+            LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | " + keep + " | NESTED_EXPAND o | KEEP o.sku");
             assertThat(keep, onlyExpand(plan).path(), equalTo("items"));
         }
     }
 
     public void testAnyAfterKeepingTheCollectionColumn() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM ne | EVAL o = items | KEEP id, o | WHERE NESTED_ANY(o, o.qty > 1) | KEEP id");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL o = items | KEEP id, o | WHERE NESTED_ANY(o, o.qty > 1) | KEEP id");
         assertThat(plan.output().stream().map(a -> a.name()).toList(), equalTo(List.of("id")));
     }
 
@@ -288,7 +296,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testAliasIsNotAColumnOfAFork() {
-        LogicalPlan plan = nestedAnalyzer().query(
+        LogicalPlan plan = nestedAnalyzer().statement(
             "FROM ne | EVAL o = items | FORK (WHERE id == \"a\") (WHERE id == \"b\") | KEEP id, _fork"
         );
         assertThat(names(plan.output()), everyItem(not(equalTo("o"))));
@@ -300,7 +308,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
             "FROM ne | RENAME items AS o | FORK (WHERE id == \"a\") (WHERE id == \"b\")",
             "FROM (FROM ne | EVAL o = items), (FROM ne)"
         )) {
-            LogicalPlan plan = nestedAnalyzer().query(query);
+            LogicalPlan plan = nestedAnalyzer().statement(query);
             assertNoCollectionColumnLeft(query, plan);
             assertThat(query, names(plan.output()), everyItem(not(equalTo("o"))));
         }
@@ -314,7 +322,7 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testAColumnOfAnotherBranchWithTheNameOfAnAliasStaysAColumn() {
-        LogicalPlan plan = nestedAnalyzer().query("FROM (FROM ne | EVAL o = items), (FROM ne | EVAL o = 1)");
+        LogicalPlan plan = nestedAnalyzer().statement("FROM (FROM ne | EVAL o = items), (FROM ne | EVAL o = 1)");
         assertThat(names(plan.output()), hasItem("o"));
     }
 

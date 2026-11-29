@@ -1,0 +1,67 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the Elastic License
+ * 2.0; you may not use this file except in compliance with the Elastic License
+ * 2.0.
+ */
+
+package org.elasticsearch.xpack.esql.analysis.rules;
+
+import org.elasticsearch.xpack.esql.VerificationException;
+import org.elasticsearch.xpack.esql.common.Failure;
+import org.elasticsearch.xpack.esql.core.expression.Attribute;
+import org.elasticsearch.xpack.esql.core.expression.FieldAttribute;
+import org.elasticsearch.xpack.esql.core.expression.NameId;
+import org.elasticsearch.xpack.esql.core.type.DataType;
+import org.elasticsearch.xpack.esql.plan.logical.EsRelation;
+import org.elasticsearch.xpack.esql.plan.logical.Eval;
+import org.elasticsearch.xpack.esql.plan.logical.LogicalPlan;
+import org.elasticsearch.xpack.esql.plan.logical.MergePlan;
+import org.elasticsearch.xpack.esql.plan.logical.NestedExpand;
+import org.elasticsearch.xpack.esql.plan.logical.Project;
+import org.elasticsearch.xpack.esql.rule.Rule;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A nested collection column holds no value: it stands for the nested documents of a row, which {@code NESTED_EXPAND} and
+ * {@code NESTED_ANY} read through it. Once they have, a plan that still reads a collection column as a value, in a {@code WHERE}, a
+ * {@code STATS}, a function or a {@code FORK} branch, is rejected. Copying or moving it is not reading it, and the columns that are
+ * left are not part of the result.
+ */
+public final class NestedColumnBoundary extends Rule<LogicalPlan, LogicalPlan> {
+    @Override
+    public LogicalPlan apply(LogicalPlan plan) {
+        if (plan.resolved() == false) {
+            return plan;
+        }
+        Map<NameId, FieldAttribute> origins = NestedReference.origins(plan);
+        plan.forEachDown(p -> checkNotRead(p, origins));
+        List<Attribute> visible = plan.output().stream().filter(column -> column.dataType() != DataType.NESTED).toList();
+        return visible.size() == plan.output().size() ? plan : new Project(plan.source(), plan, visible);
+    }
+
+    private static void checkNotRead(LogicalPlan plan, Map<NameId, FieldAttribute> origins) {
+        if (plan instanceof EsRelation || plan instanceof MergePlan || plan instanceof Project || plan instanceof NestedExpand) {
+            return;
+        }
+        if (plan instanceof Eval eval) {
+            eval.fields().forEach(field -> {
+                if (field.child() instanceof Attribute == false) {
+                    field.child().forEachDown(Attribute.class, attribute -> checkNotAValue(attribute, origins));
+                }
+            });
+            return;
+        }
+        plan.forEachExpression(Attribute.class, attribute -> checkNotAValue(attribute, origins));
+    }
+
+    private static void checkNotAValue(Attribute attribute, Map<NameId, FieldAttribute> origins) {
+        if (attribute.dataType() == DataType.NESTED) {
+            FieldAttribute origin = origins.get(attribute.id());
+            String path = origin == null ? attribute.name() : origin.name();
+            throw new VerificationException(List.of(Failure.fail(attribute, NestedReference.notAValue(attribute.name(), path))));
+        }
+    }
+}

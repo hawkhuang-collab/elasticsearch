@@ -1611,3 +1611,37 @@ setup:
       esql.query:
         body:
           query: 'FROM nested_expand | EVAL o = items | NESTED_EXPAND o | WHERE o IS NOT NULL'
+
+---
+"KEEP of the nested parent is rejected, and a pattern leaves it out of the output":
+  - do:
+      catch: /\[items\] is a nested collection/
+      esql.query:
+        body:
+          query: 'FROM nested_expand | NESTED_EXPAND items | KEEP id, items'
+  - do:
+      allowed_warnings_regex:
+        - "No limit defined, adding default limit of \\[.*\\]"
+      esql.query:
+        body:
+          query: 'FROM nested_expand | NESTED_EXPAND items | KEEP i* | SORT id, items.sku'
+  - match: { columns.0.name: "id" }
+  - match: { columns.1.name: "items.qty" }
+  - match: { columns.2.name: "items.sku" }
+
+---
+"A name that is nested in only some indices is a value of the others and cannot be expanded":
+  - do:
+      allowed_warnings_regex:
+        - "No limit defined, adding default limit of \\[.*\\]"
+      esql.query:
+        body:
+          query: 'FROM ne_long, ne_nested_x | EVAL v = x::long | KEEP v | SORT v'
+  - length: { values: 2 }
+  - match: { values.0: [7] }
+  - match: { values.1: [null] }
+  - do:
+      catch: '/NESTED_EXPAND cannot read \[x\]: \[x\] is \[nested\] in/'
+      esql.query:
+        body:
+          query: 'FROM ne_long, ne_nested_x | NESTED_EXPAND x'
