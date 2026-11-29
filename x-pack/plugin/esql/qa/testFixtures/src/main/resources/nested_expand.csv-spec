@@ -497,3 +497,157 @@ id:keyword
 1
 3
 ;
+
+parentColumnIsNotInTheOutputWhenUnmappedFieldsAreNullified
+required_capability: nested_expand
+required_capability: optional_fields_nullify_tech_preview
+
+SET unmapped_fields="nullify"\;
+FROM nested_orders
+| NESTED_EXPAND items
+| KEEP *
+| SORT id, items.sku
+| LIMIT 1
+| KEEP id, items.sku
+;
+
+id:keyword | items.sku:keyword
+1          | a
+;
+
+copyOfTheParentExpandsWhenUnmappedFieldsAreNullified
+required_capability: nested_expand
+required_capability: optional_fields_nullify_tech_preview
+
+SET unmapped_fields="nullify"\;
+FROM nested_orders
+| EVAL a = items
+| RENAME a AS b
+| NESTED_EXPAND b
+| KEEP id, b.sku
+| SORT id, b.sku
+;
+
+id:keyword | b.sku:keyword
+1          | a
+1          | b
+2          | null
+3          | c
+;
+
+copyOfTheParentIsReadByAnyWhenUnmappedFieldsAreNullified
+required_capability: nested_expand
+required_capability: fn_nested_any
+required_capability: optional_fields_nullify_tech_preview
+
+SET unmapped_fields="nullify"\;
+FROM nested_orders
+| EVAL a = items
+| RENAME a AS b
+| EVAL big = NESTED_ANY(b, b.qty > 1)
+| KEEP id, big
+| SORT id
+;
+
+id:keyword | big:boolean
+1          | true
+2          | false
+3          | true
+;
+
+parentColumnReachesAnExpansionAfterAForkWhenUnmappedFieldsAreNullified
+required_capability: nested_expand
+required_capability: fork_v9
+required_capability: optional_fields_nullify_tech_preview
+
+SET unmapped_fields="nullify"\;
+FROM nested_orders
+| EVAL a = items
+| FORK (WHERE id == "1") (WHERE id == "3")
+| NESTED_EXPAND a
+| KEEP id, _fork, a.sku
+| SORT id, a.sku
+;
+
+id:keyword | _fork:keyword | a.sku:keyword
+1          | fork1         | a
+1          | fork1         | b
+3          | fork2         | c
+;
+
+parentColumnIsNotInTheOutputWhenUnmappedFieldsAreLoaded
+required_capability: nested_expand
+required_capability: optional_fields_fix_partially_unmapped_small_numeric
+
+SET unmapped_fields="load"\;
+FROM nested_orders
+| NESTED_EXPAND items
+| KEEP *
+| SORT id, items.sku
+| LIMIT 1
+| KEEP id, items.sku
+;
+
+id:keyword | items.sku:keyword
+1          | a
+;
+
+copyOfTheParentExpandsWhenUnmappedFieldsAreLoaded
+required_capability: nested_expand
+required_capability: optional_fields_fix_partially_unmapped_small_numeric
+
+SET unmapped_fields="load"\;
+FROM nested_orders
+| EVAL a = items
+| RENAME a AS b
+| NESTED_EXPAND b
+| KEEP id, b.sku
+| SORT id, b.sku
+;
+
+id:keyword | b.sku:keyword
+1          | a
+1          | b
+2          | null
+3          | c
+;
+
+copyOfTheParentIsReadByAnyWhenUnmappedFieldsAreLoaded
+required_capability: nested_expand
+required_capability: fn_nested_any
+required_capability: optional_fields_fix_partially_unmapped_small_numeric
+
+SET unmapped_fields="load"\;
+FROM nested_orders
+| EVAL a = items
+| RENAME a AS b
+| EVAL big = NESTED_ANY(b, b.qty > 1)
+| KEEP id, big
+| SORT id
+;
+
+id:keyword | big:boolean
+1          | true
+2          | false
+3          | true
+;
+
+parentColumnReachesAnExpansionAfterAForkWhenUnmappedFieldsAreLoaded
+required_capability: nested_expand
+required_capability: fork_v9
+required_capability: optional_fields_fix_partially_unmapped_small_numeric
+
+SET unmapped_fields="load"\;
+FROM nested_orders
+| EVAL a = items
+| FORK (WHERE id == "1") (WHERE id == "3")
+| NESTED_EXPAND a
+| KEEP id, _fork, a.sku
+| SORT id, a.sku
+;
+
+id:keyword | _fork:keyword | a.sku:keyword
+1          | fork1         | a
+1          | fork1         | b
+3          | fork2         | c
+;

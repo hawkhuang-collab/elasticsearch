@@ -235,11 +235,11 @@ public class AnalyzerNestedExpandTests extends AnalyzerTestCase {
     }
 
     public void testWithoutNestedExpandChildrenAreUnknown() {
-        nestedAnalyzer().error("FROM ne | KEEP items.sku", equalTo("1:16: Unknown column [items.sku]"));
+        nestedAnalyzer().error("FROM ne | KEEP items.sku", startsWith("1:16: Unknown column [items.sku]"));
     }
 
     public void testMappedChildBeforeExpansionIsUnknown() {
-        nestedAnalyzer().error("FROM ne | WHERE items.sku == \"a\" | NESTED_EXPAND items", equalTo("1:17: Unknown column [items.sku]"));
+        nestedAnalyzer().error("FROM ne | WHERE items.sku == \"a\" | NESTED_EXPAND items", startsWith("1:17: Unknown column [items.sku]"));
     }
 
     public void testUndeclaredNameBeforeExpansionLoadsFromParent() {

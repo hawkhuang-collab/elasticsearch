@@ -155,7 +155,9 @@ public class AnalyzerNestedMergePlanTests extends AnalyzerTestCase {
     }
 
     public void testExpandAfterAnEvalAfterAMerge() {
-        LogicalPlan plan = nestedAnalyzer().statement("FROM (FROM ne), (FROM ne) | EVAL z = 1 | NESTED_EXPAND items | KEEP id, z, items.sku");
+        LogicalPlan plan = nestedAnalyzer().statement(
+            "FROM (FROM ne), (FROM ne) | EVAL z = 1 | NESTED_EXPAND items | KEEP id, z, items.sku"
+        );
         assertThat(expands(plan), hasSize(2));
         assertThat(names(plan.output()), contains("id", "z", "items.sku"));
     }

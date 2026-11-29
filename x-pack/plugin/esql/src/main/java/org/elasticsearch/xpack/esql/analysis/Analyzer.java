@@ -35,9 +35,9 @@ import org.elasticsearch.xpack.esql.analysis.AnalyzerRules.ParameterizedAnalyzer
 import org.elasticsearch.xpack.esql.analysis.rules.BindNestedAny;
 import org.elasticsearch.xpack.esql.analysis.rules.DetermineUnmappedFieldsToKeep;
 import org.elasticsearch.xpack.esql.analysis.rules.DistributeNestedOverBranches;
+import org.elasticsearch.xpack.esql.analysis.rules.NestedColumnBoundary;
 import org.elasticsearch.xpack.esql.analysis.rules.NestedReference;
 import org.elasticsearch.xpack.esql.analysis.rules.NestedRowChecks;
-import org.elasticsearch.xpack.esql.analysis.rules.RemoveNestedReferences;
 import org.elasticsearch.xpack.esql.analysis.rules.ResolveFunctions;
 import org.elasticsearch.xpack.esql.analysis.rules.ResolveHighlight;
 import org.elasticsearch.xpack.esql.analysis.rules.ResolveHighlightFieldMappings;
@@ -296,6 +296,7 @@ import static org.elasticsearch.xpack.esql.core.type.DataType.INTEGER;
 import static org.elasticsearch.xpack.esql.core.type.DataType.IP;
 import static org.elasticsearch.xpack.esql.core.type.DataType.KEYWORD;
 import static org.elasticsearch.xpack.esql.core.type.DataType.LONG;
+import static org.elasticsearch.xpack.esql.core.type.DataType.NESTED;
 import static org.elasticsearch.xpack.esql.core.type.DataType.NULL;
 import static org.elasticsearch.xpack.esql.core.type.DataType.TEXT;
 import static org.elasticsearch.xpack.esql.core.type.DataType.TIME_DURATION;
@@ -380,7 +381,7 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
                 Limiter.ONCE,
                 new BindNestedAny(),
                 new HideNestedScopeFields(),
-                new RemoveNestedReferences(),
+                new NestedColumnBoundary(),
                 new ResolveDescribe(),
                 new DetermineUnmappedFieldsToKeep(),
                 new ResolveImplicitTimeSeriesIdentityGrouping(),
@@ -983,7 +984,7 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
                 && NestedReference.references(plan).isEmpty()) {
                 return plan;
             }
-            Map<NameId, String> references = NestedReference.references(plan);
+            Map<NameId, String> references = NestedReference.copies(plan);
             // A ResolvingProject resolves its command again against any new child, whose output no longer has the private schema a
             // renamed collection is bound to, so the collection columns it holds are kept as they are.
             LogicalPlan frozen = references.isEmpty() ? plan : plan.transformUp(ResolvingProject.class, project -> {
@@ -1937,8 +1938,9 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
                 throw nestedExpandError(target, "NESTED_EXPAND requires all nodes to support nested expansion");
             }
             String name = target.name();
-            String referenced = NestedReference.referencedPath(expand.child(), name);
-            String rootName = NestedScopeField.PREFIX + (referenced != null ? referenced : name);
+            FieldAttribute origin = NestedReference.origin(expand.child(), name);
+            String path = origin != null ? origin.name() : name;
+            String rootName = NestedScopeField.PREFIX + path;
             FieldAttribute root = null;
             Set<String> collections = new HashSet<>();
             for (Attribute attribute : childrenOutput) {
@@ -1962,19 +1964,26 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
                 return resolveExpressions(expand, childrenOutput);
             }
             NestedScopeField scope = (NestedScopeField) root.field();
+            if (origin == null) {
+                // No column of that name is the nested object. A field of that name that is nested in only some of the indices is the
+                // column, and reading it as nested is reported with how the indices differ.
+                boolean replaced = childrenOutput.stream()
+                    .anyMatch(a -> a.synthetic() == false && a.name().equals(name) && a instanceof FieldAttribute == false);
+                if (replaced) {
+                    throw nestedExpandError(target, "NESTED_EXPAND cannot use [" + name + "]: a column of that name replaces it here");
+                }
+                if (scope.conflict() == null) {
+                    throw nestedExpandError(target, "NESTED_EXPAND requires a mapped nested field, not [" + name + "]");
+                }
+            }
             if (scope.conflict() != null) {
                 throw nestedExpandError(target, "NESTED_EXPAND cannot read [" + name + "]: " + scope.conflict());
             }
-            String path = scope.path();
-            if (NestedRowChecks.fromLookupIndex(expand.child(), root.id())) {
+            if (NestedRowChecks.fromLookupIndex(expand.child(), origin == null ? root.id() : origin.id())) {
                 throw nestedExpandError(
                     target,
                     "NESTED_EXPAND cannot read [" + name + "] from a LOOKUP JOIN index; that index's documents are not the rows being read"
                 );
-            }
-            if (childrenOutput.stream().anyMatch(a -> a.synthetic() == false && a.name().equals(path))
-                && NestedReference.referencedPath(expand.child(), path) == null) {
-                throw nestedExpandError(target, "NESTED_EXPAND cannot use [" + path + "]: a column of that name replaces it here");
             }
             if (collections.stream().anyMatch(parent -> path.startsWith(parent + "."))) {
                 throw nestedExpandError(target, "NESTED_EXPAND supports one nesting level");
@@ -2000,7 +2009,7 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
             List<String> paths = new ArrayList<>();
             for (FieldAttribute child : children) {
                 String relative = child.name().substring(NestedScopeField.PREFIX.length() + path.length() + 1);
-                String childName = (referenced != null ? name : path) + "." + relative;
+                String childName = name + "." + relative;
                 String parentName = childName.substring(0, childName.lastIndexOf('.'));
                 expanded.add(fieldAttribute(expand.source(), parentName, childName, ((NestedScopeField) child.field()).leaf(), false));
                 paths.add(relative);
@@ -2694,6 +2703,42 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
         }
 
         /**
+         * A nested collection column that a branch has under a name that another branch gives to a value is no value of that name, so
+         * the branch has nulls of the value's type under it, as a branch that lacks the column has.
+         */
+        private static MergePlan withoutCollectionsOfValueColumns(MergePlan mergePlan) {
+            if (mergePlan.children().stream().allMatch(LogicalPlan::resolved) == false) {
+                return mergePlan;
+            }
+            Map<String, DataType> valueTypes = new HashMap<>();
+            for (LogicalPlan branch : mergePlan.children()) {
+                for (Attribute column : branch.output()) {
+                    if (column.dataType() != NESTED) {
+                        valueTypes.putIfAbsent(column.name(), column.dataType());
+                    }
+                }
+            }
+            boolean changed = false;
+            List<LogicalPlan> branches = new ArrayList<>(mergePlan.children().size());
+            for (LogicalPlan branch : mergePlan.children()) {
+                List<Alias> nulls = new ArrayList<>();
+                for (Attribute column : branch.output()) {
+                    DataType valueType = valueTypes.get(column.name());
+                    if (column.dataType() == NESTED && valueType != null) {
+                        nulls.add(new Alias(branch.source(), column.name(), new Literal(branch.source(), null, valueType)));
+                    }
+                }
+                if (nulls.isEmpty()) {
+                    branches.add(branch);
+                } else {
+                    branches.add(new Eval(branch.source(), branch, nulls));
+                    changed = true;
+                }
+            }
+            return changed ? mergePlan.replaceSubPlans(branches) : mergePlan;
+        }
+
+        /**
          * Determines a merge's output from its branches: every column some branch produces, typed after the first branch that
          * produces it with a supported type. The branches are not aligned with it here; a branch that lacks a column contributes
          * nulls to it, and the optimizer materializes that (see {@link MergeBranchAlignment}). What this does to the branches is
@@ -2704,6 +2749,10 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
          * the query returns; see {@link MergePlan#inOrderOf}.
          */
         private LogicalPlan resolveMergePlan(MergePlan mergePlan, AnalyzerContext context) {
+            LogicalPlan withoutShadowedCollections = withoutCollectionsOfValueColumns(mergePlan);
+            if (withoutShadowedCollections != mergePlan) {
+                return withoutShadowedCollections;
+            }
             UnmappedResolution unmappedResolution = context.unmappedResolution();
             boolean changed = false;
             List<LogicalPlan> newSubPlans = new ArrayList<>();
@@ -3364,12 +3413,11 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
         }
 
         private LogicalPlan resolveEval(Eval eval, List<Attribute> childOutput) {
-            List<Alias> fields = NestedReference.bindCollections(eval.fields(), childOutput);
-            var resolved = resolveFields(fields, childOutput);
+            var resolved = resolveFields(eval.fields(), childOutput);
             if (resolved != null) {
                 return new Eval(eval.source(), eval.child(), resolved);
             }
-            return fields == eval.fields() ? eval : new Eval(eval.source(), eval.child(), fields);
+            return eval;
         }
 
         /**
@@ -3448,6 +3496,7 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
          * row foo = 1, bar = 2 | keep bar*, foo, *   ->  bar, foo
          */
         private static LogicalPlan resolveKeep(Keep keep, UnmappedResolution unmappedResolution) {
+            NestedReference.checkNotKeptByName(keep.projections(), keep.child().output());
             if (unmappedResolution != UnmappedResolution.DEFAULT) {
                 UnmatchedPatterns unmatchedPatterns = unmappedResolution.loadsAllUnmappedFields()
                     ? UnmatchedPatterns.IGNORE
@@ -3698,12 +3747,7 @@ public class Analyzer extends ParameterizedRuleExecutor<LogicalPlan, AnalyzerCon
                     childrenOutput.removeIf(x -> x.name().equals(alias.name()));
 
                     var resolved = maybeResolveAttribute(ua, childrenOutput, logger);
-                    Alias collectionAlias = resolved.resolved() ? null : NestedReference.bindCollection(alias, childrenOutput);
-                    if (collectionAlias != null) {
-                        // The collection's private schema stays in the rows, so the alias is added beside it.
-                        projections.removeIf(x -> x.name().equals(alias.name()));
-                        projections.add(collectionAlias);
-                    } else if (resolved instanceof UnsupportedAttribute || resolved.resolved()) {
+                    if (resolved instanceof UnsupportedAttribute || resolved.resolved()) {
                         var realiased = (NamedExpression) alias.replaceChildren(List.of(resolved));
                         projections.replaceAll(x -> x.equals(resolved) ? realiased : x);
                         childrenOutput.removeIf(x -> x.equals(resolved));
