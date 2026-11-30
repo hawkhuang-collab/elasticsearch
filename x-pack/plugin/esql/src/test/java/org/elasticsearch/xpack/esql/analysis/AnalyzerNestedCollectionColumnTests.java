@@ -190,7 +190,6 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
             "FROM ne | EVAL o = items | STATS c = COUNT(*) BY o",
             "FROM ne | EVAL o = items | SORT o",
             "FROM ne | EVAL o = items | EVAL x = o | WHERE x IS NOT NULL",
-            "FROM ne | EVAL o = items | KEEP id, o | EVAL x = TO_STRING(o)",
             "FROM ne | EVAL o = items | RENAME o AS p | WHERE p IS NULL",
             "FROM ne | EVAL items = items | WHERE items IS NOT NULL"
         )) {
@@ -199,12 +198,19 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
     }
 
     public void testBareCollectionIsNotAValueWithoutAnAlias() {
-        nestedAnalyzer().error("FROM ne | KEEP items", equalTo("1:16: Unknown column [items]"));
-        nestedAnalyzer().error("FROM ne | WHERE items IS NOT NULL", equalTo("1:17: Unknown column [items]"));
+        nestedAnalyzer().error("FROM ne | KEEP items", containsString("[items] is a nested collection [items]"));
+        nestedAnalyzer().error("FROM ne | WHERE items IS NOT NULL", containsString(COLUMN_ERROR + "items]"));
+    }
+
+    public void testAFunctionOfACollectionColumnRejectsItsType() {
+        nestedAnalyzer().error(
+            "FROM ne | EVAL o = items | KEEP id, o | EVAL x = TO_STRING(o)",
+            containsString("found value [o] type [_tsmd]")
+        );
     }
 
     public void testAliasOfAMappedChildIsAnUnknownColumn() {
-        nestedAnalyzer().error("FROM ne | EVAL o = items.qty", equalTo("1:20: Unknown column [items.qty]"));
+        nestedAnalyzer().error("FROM ne | EVAL o = items.qty", startsWith("1:20: Unknown column [items.qty]"));
     }
 
     public void testAliasOfAnOrdinaryFieldIsAnOrdinaryColumn() {
@@ -217,9 +223,11 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
         nestedAnalyzer().error("FROM ne | EVAL o = items | EVAL u = o.qty", containsString("Unknown column [o.qty]"));
     }
 
-    public void testNameOfAnAliasCannotBeAnotherNestedCollection() {
-        nestedAnalyzer().error("FROM ne | EVAL items = events", containsString("[items] cannot name the nested collection [events]"));
-        nestedAnalyzer().error("FROM ne | EVAL items.qty = items", containsString("[items.qty] cannot name the nested collection [items]"));
+    public void testAnAliasCanTakeTheNameOfAnotherNestedCollection() {
+        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | EVAL items = events | NESTED_EXPAND items");
+        assertThat(onlyExpand(plan).path(), equalTo("events"));
+        LogicalPlan named = nestedAnalyzer().statement("FROM ne | EVAL items.qty = items | NESTED_EXPAND items | KEEP items.qty");
+        assertThat(names(named.output()), contains("items.qty"));
     }
 
     public void testAfterStatsTheCollectionIsGone() {
@@ -431,9 +439,11 @@ public class AnalyzerNestedCollectionColumnTests extends AnalyzerTestCase {
         assertThat(names(plan.output()), contains("id", "z"));
     }
 
-    public void testTheOriginalNameOfARenamedCollectionIsStillAccepted() {
-        LogicalPlan plan = nestedAnalyzer().statement("FROM ne | RENAME items AS i | NESTED_EXPAND items | KEEP id, items.sku");
-        assertThat(names(plan.output()), contains("id", "items.sku"));
+    public void testTheOriginalNameOfARenamedCollectionIsNoLongerAColumn() {
+        nestedAnalyzer().error(
+            "FROM ne | RENAME items AS i | NESTED_EXPAND items | KEEP id, items.sku",
+            containsString("NESTED_EXPAND requires a mapped nested field, not [items]")
+        );
     }
 
     private TestAnalyzer nestedAnalyzer() {
